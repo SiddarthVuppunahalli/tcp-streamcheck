@@ -1,6 +1,7 @@
 import argparse
 from pathlib import Path
 
+from . import suggestions
 from .checks import CHECKS
 from .protocol import read_frame, read_frame_buggy
 
@@ -45,8 +46,23 @@ def main():
     commands = cli.add_subparsers(dest="command", required=True)
     demo_cmd = commands.add_parser("demo", help="compare parsers and write a Markdown report")
     demo_cmd.add_argument("--report", type=Path, default=Path("report.md"))
+    suggest = commands.add_parser("suggest", help="save OpenAI proposals for review")
+    suggest.add_argument("--output", type=Path, default=Path("suggestions.json"))
+    approved = commands.add_parser("run-approved", help="run only explicitly selected scenarios")
+    approved.add_argument("file", type=Path)
+    approved.add_argument("--name", action="append", required=True)
     args = cli.parse_args()
-    return demo(args.report)
+    try:
+        if args.command == "demo":
+            return demo(args.report)
+        if args.command == "suggest":
+            suggestions.save(args.output)
+            print(f"Review proposals in {args.output} before running them.")
+        else:
+            suggestions.run_approved(args.file, args.name)
+    except (OSError, ValueError, AssertionError) as exc:
+        cli.exit(1, f"StreamCheck: {exc}\n")
+    return 0
 
 
 if __name__ == "__main__":
