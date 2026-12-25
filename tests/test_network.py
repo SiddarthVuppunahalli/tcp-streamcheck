@@ -26,6 +26,16 @@ def test_maximum_payload():
     assert read_frame(source.recv) == {}
 
 
+def test_known_wire_bytes():
+    # Written from the protocol specification, without calling encode or HEADER.pack.
+    # The JSON body is 27 UTF-8 bytes, including the two-byte degree symbol.
+    wire = b'\x00\x00\x00\x1b{"id": 1, "value": "21\xc2\xb0C"}'
+    message = {"id": 1, "value": "21°C"}
+
+    assert read_frame(ChunkSource(wire).recv) == message
+    assert encode(message) == wire
+
+
 @pytest.mark.parametrize("data", [
     HEADER.pack(0),
     HEADER.pack(1) + b"\xff",
