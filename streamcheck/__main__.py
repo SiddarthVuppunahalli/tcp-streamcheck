@@ -48,18 +48,20 @@ def main():
     demo_cmd.add_argument("--report", type=Path, default=Path("report.md"))
     suggest = commands.add_parser("suggest", help="save OpenAI proposals for review")
     suggest.add_argument("--output", type=Path, default=Path("suggestions.json"))
+    suggest.add_argument("--mock", action="store_true", help="use a fixed simulated model response")
     approved = commands.add_parser("run-approved", help="run only explicitly selected scenarios")
     approved.add_argument("file", type=Path)
     approved.add_argument("--name", action="append", required=True)
+    approved.add_argument("--report", type=Path, default=Path("report.md"))
     args = cli.parse_args()
     try:
         if args.command == "demo":
             return demo(args.report)
         if args.command == "suggest":
-            suggestions.save(args.output)
+            suggestions.save(args.output, mock=args.mock)
             print(f"Review proposals in {args.output} before running them.")
         else:
-            suggestions.run_approved(args.file, args.name)
+            suggestions.run_approved(args.file, args.name, args.report)
     except (OSError, ValueError, AssertionError) as exc:
         cli.exit(1, f"StreamCheck: {exc}\n")
     return 0

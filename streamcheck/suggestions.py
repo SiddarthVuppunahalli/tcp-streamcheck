@@ -23,9 +23,22 @@ ENDINGS = {
 
 FIELDS = {
     "name": {"type": "string"},
+    "reason": {"type": "string"},
     "messages": {"type": "integer"},
     "read_size": {"type": "integer"},
     "ending": {"type": "string", "enum": list(ENDINGS)},
+}
+MOCK_CHOICE = {
+    "finish_reason": "stop",
+    "message": {
+        "content": json.dumps({"scenarios": [{
+            "name": "three-bytewise-then-eof",
+            "reason": "Current split checks cover one frame, but not three consecutive bytewise frames followed by a partial header.",
+            "messages": 3,
+            "read_size": 1,
+            "ending": "partial_header",
+        }]}),
+    },
 }
 SCHEMA = {
     "type": "object",
@@ -61,6 +74,11 @@ def validate(data):
         if name in names:
             raise ValueError("duplicate scenario name")
         names.add(name)
+        reason = case["reason"]
+        if not isinstance(reason, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9 .,;:!?()'/-]{9,239}", reason
+        ):
+            raise ValueError("reason must be 10 to 240 plain-text characters")
         for field, limit in (("messages", 8), ("read_size", 64)):
             if type(case[field]) is not int or not 1 <= case[field] <= limit:
                 raise ValueError(f"{field} must be an integer from 1 to {limit}")
@@ -69,7 +87,21 @@ def validate(data):
     return cases
 
 
-def propose():
+def parse_choice(choice):
+    try:
+        message = choice["message"]
+        content = message.get("content")
+        complete = choice["finish_reason"] == "stop" and not message.get("refusal")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("unexpected API response") from exc
+    if not complete or not isinstance(content, str):
+        raise ValueError("model declined or returned an incomplete response")
+    return validate(json.loads(content))
+
+
+def propose(mock=False):
+    if mock:
+        return parse_choice(MOCK_CHOICE)
     key = os.getenv("OPENAI_API_KEY")
     if not key:
         raise ValueError("set OPENAI_API_KEY to request suggestions")
@@ -83,7 +115,9 @@ Coverage:
 {coverage}
 Each scenario sends 1..8 valid messages followed by the selected ending.
 read_size caps each scripted recv at 1..64 bytes. Use unique lowercase names
-of up to 40 characters starting with a letter, using only letters, digits and hyphens."""
+of up to 40 characters starting with a letter, using only letters, digits and hyphens.
+For each scenario, give a 10..240 character plain-text reason that identifies
+one specific gap in the coverage above."""
     body = {
         "model": "gpt-4o-mini",
         "messages": [{"role": "user", "content": prompt}],
@@ -100,18 +134,13 @@ of up to 40 characters starting with a letter, using only letters, digits and hy
     with urlopen(request, timeout=30) as response:
         try:
             choice = json.load(response)["choices"][0]
-            message = choice["message"]
-            content = message.get("content")
-            complete = choice["finish_reason"] == "stop" and not message.get("refusal")
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ValueError("unexpected API response") from exc
-    if not complete or not isinstance(content, str):
-        raise ValueError("model declined or returned an incomplete response")
-    return validate(json.loads(content))
+    return parse_choice(choice)
 
 
-def save(path: Path):
-    cases = propose()
+def save(path: Path, mock=False):
+    cases = propose(mock=mock)
     with path.open("x", encoding="utf-8") as file:
         json.dump({"scenarios": cases}, file, indent=2)
         file.write("\n")
@@ -140,11 +169,35 @@ def run_case(case):
         expect(error, None)
 
 
-def run_approved(path: Path, names: list[str]):
+def run_approved(path: Path, names: list[str], report: Path | None = None):
     cases = validate(json.loads(path.read_text(encoding="utf-8")))
     by_name = {case["name"]: case for case in cases}
     if not names or not set(names) <= by_name.keys():
         raise ValueError("select existing scenario names with --name")
-    for name in names:
-        run_case(by_name[name])
-        print(f"PASS: {name}")
+    results = []
+    for name in dict.fromkeys(names):
+        try:
+            run_case(by_name[name])
+        except (AssertionError, FrameError) as exc:
+            result = f"FAIL - {exc}"
+        else:
+            result = "PASS"
+        print(f"{result}: {name}")
+        results.append((by_name[name], result))
+    if report is not None:
+        heading = "\n## Approved AI scenarios\n"
+        existing = report.read_text(encoding="utf-8") if report.exists() else "# StreamCheck regression report\n"
+        existing = existing.split(heading, 1)[0].rstrip()
+        lines = [
+            heading,
+            "These reviewed suggestions were executed by the deterministic Python runner.",
+            "",
+            "| Approved scenario | Proposed coverage gap | Inputs | Result |",
+            "| --- | --- | --- | --- |",
+        ]
+        for case, result in results:
+            inputs = f"{case['messages']} messages, read size {case['read_size']}, {case['ending']}"
+            lines.append(f"| {case['name']} | {case['reason']} | {inputs} | {result} |")
+        report.write_text(existing + "\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    if any(result != "PASS" for _, result in results):
+        raise AssertionError("one or more approved scenarios failed; see results above")
